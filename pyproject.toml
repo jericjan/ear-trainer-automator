@@ -1,0 +1,11 @@
+[project]
+name = "sonofield-automator"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=2.0.2",
+    "opencv-python>=4.13.0.92",
+    "pywin32>=311",
+]
