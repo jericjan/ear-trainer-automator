@@ -1,13 +1,17 @@
 import ctypes
 import math
 import os
+import random
 import sys
+import threading
+import time
 import tkinter as tk
 from ctypes import windll
 from tkinter import messagebox, ttk
 
 import cv2
 import numpy as np
+import win32api
 import win32con
 import win32gui
 import win32ui
@@ -115,6 +119,7 @@ def save_octave_crop(bgr: np.ndarray, rect: tuple, octave: int) -> str:
     cv2.imwrite(path, crop)
     return path
 
+
 def detect_octave(bgr: np.ndarray, rect: tuple):
     """
     Crop `rect` from `bgr`, then compare against every saved static/<n>.png
@@ -130,7 +135,6 @@ def detect_octave(bgr: np.ndarray, rect: tuple):
     if live.size == 0:
         raise ValueError("Live crop is empty – check rectangle coordinates.")
 
-    # Convert to grayscale for a more robust luminance-based comparison
     live_gray = cv2.cvtColor(live, cv2.COLOR_BGR2GRAY)
 
     scores = {}
@@ -143,11 +147,12 @@ def detect_octave(bgr: np.ndarray, rect: tuple):
             continue
         ref_gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
 
-        # Resize reference to match the live crop dimensions (handles any
-        # slight rect drift between capture time and detection time)
         if ref_gray.shape != live_gray.shape:
-            ref_gray = cv2.resize(ref_gray, (live_gray.shape[1], live_gray.shape[0]),
-                                  interpolation=cv2.INTER_AREA)
+            ref_gray = cv2.resize(
+                ref_gray,
+                (live_gray.shape[1], live_gray.shape[0]),
+                interpolation=cv2.INTER_AREA,
+            )
 
         result = cv2.matchTemplate(live_gray, ref_gray, cv2.TM_CCOEFF_NORMED)
         scores[oct_val] = float(result[0, 0])
@@ -158,16 +163,6 @@ def detect_octave(bgr: np.ndarray, rect: tuple):
     best = max(scores, key=scores.__getitem__)
     return best, scores[best], scores
 
-
-# ---------------------------------------------------------------------------
-# Touch / input helpers  (ADB via scrcpy coordinate space)
-# ---------------------------------------------------------------------------
-# We simulate touch by sending Win32 mouse events directly to the scrcpy SDL
-# window at the given pixel coordinates within the captured frame.
-# The window origin is (win_left, win_top) from GetWindowRect.
-
-import time
-import threading
 
 def _window_origin(hwnd: int):
     l, t, r, b = win32gui.GetWindowRect(hwnd)
@@ -180,34 +175,29 @@ def touch_point(hwnd: int, x: int, y: int, duration: float = 0.05):
     inside the scrcpy window.  duration=0 is an instant click.
     """
     wl, wt = _window_origin(hwnd)
-    sx, sy = wl + x, wt + y          # screen coordinates
+    sx, sy = wl + x, wt + y
 
-    # Move cursor to target
     ctypes.windll.user32.SetCursorPos(sx, sy)
     time.sleep(0.02)
 
-    # Mouse down
-    ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTDOWN
+    ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)
     if duration > 0:
         time.sleep(duration)
-    # Mouse up
-    ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
-    time.sleep(0.05)                  # brief settle
+    ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)
+    time.sleep(0.05)
 
 
 def long_press(hwnd: int, x: int, y: int, duration: float = 0.5):
     touch_point(hwnd, x, y, duration=duration)
 
 
-# ---------------------------------------------------------------------------
-# Test actions (run in background thread so Tkinter stays responsive)
-# ---------------------------------------------------------------------------
-
 def _run_in_thread(fn):
     """Decorator: call fn in a daemon thread."""
+
     def wrapper(*args, **kwargs):
         t = threading.Thread(target=fn, args=args, kwargs=kwargs, daemon=True)
         t.start()
+
     return wrapper
 
 
@@ -230,10 +220,13 @@ def test_increase_octave(hwnd: int, cfg: dict, times: int = 1):
 
 
 @_run_in_thread
-def test_notes_scan(hwnd: int, cfg: dict, press_duration: float = 0.5,
-                    gap: float = 0.3):
+def test_notes_scan(
+    hwnd: int, cfg: dict, press_duration: float = 0.5, gap: float = 0.3
+):
     """Long-press each CoF dot in order (12 o'clock first) for press_duration."""
-    cx  = cfg["circle_cx"]; cy = cfg["circle_cy"]; r = cfg["circle_r"]
+    cx = cfg["circle_cx"]
+    cy = cfg["circle_cy"]
+    r = cfg["circle_r"]
     pts = cof_dots(cx, cy, r)
     print("[test] starting note scan …")
     for i, (dx, dy) in enumerate(pts):
@@ -243,10 +236,6 @@ def test_notes_scan(hwnd: int, cfg: dict, press_duration: float = 0.5,
         time.sleep(gap)
     print("[test] note scan complete")
 
-
-# ---------------------------------------------------------------------------
-# Calibration tool
-# ---------------------------------------------------------------------------
 
 class CalibrationTool:
     """
@@ -411,82 +400,115 @@ class CalibrationTool:
                 width=18,
             ).pack(pady=2, fill="x")
 
-        # second separator + detect button
-        ttk.Separator(f, orient="horizontal")\
-            .grid(row=8, column=0, columnspan=2, sticky="ew", pady=6)
+        ttk.Separator(f, orient="horizontal").grid(
+            row=8, column=0, columnspan=2, sticky="ew", pady=6
+        )
 
-        tk.Label(f, text="Detect current octave:",
-                 font=("Arial", 9, "bold")).grid(row=9, column=0,
-                 columnspan=2, pady=2)
+        tk.Label(f, text="Detect current octave:", font=("Arial", 9, "bold")).grid(
+            row=9, column=0, columnspan=2, pady=2
+        )
 
         self._detect_result_var = tk.StringVar(value="")
-        tk.Label(f, textvariable=self._detect_result_var,
-                 font=("Arial", 10, "bold"), fg="#00cc44")\
-            .grid(row=10, column=0, columnspan=2, pady=2)
+        tk.Label(
+            f,
+            textvariable=self._detect_result_var,
+            font=("Arial", 10, "bold"),
+            fg="#00cc44",
+        ).grid(row=10, column=0, columnspan=2, pady=2)
 
-        ttk.Button(f, text="🔍  Detect octave",
-                   command=self._detect_octave, width=18)\
-            .grid(row=11, column=0, columnspan=2, pady=4)
+        ttk.Button(
+            f, text="🔍  Detect octave", command=self._detect_octave, width=18
+        ).grid(row=11, column=0, columnspan=2, pady=4)
 
     def _tab_tests(self, nb):
-        f = ttk.Frame(nb); nb.add(f, text="Tests")
+        f = ttk.Frame(nb)
+        nb.add(f, text="Tests")
 
         row = 0
-        tk.Label(f, text="Octave controls", font=("Arial", 9, "bold"))\
-            .grid(row=row, column=0, columnspan=2, pady=(8, 2)); row += 1
+        tk.Label(f, text="Octave controls", font=("Arial", 9, "bold")).grid(
+            row=row, column=0, columnspan=2, pady=(8, 2)
+        )
+        row += 1
 
-        ttk.Button(f, text="▼  Decrease octave",
-                   command=self._test_dec_oct, width=20)\
-            .grid(row=row, column=0, columnspan=2, pady=2); row += 1
+        ttk.Button(
+            f, text="▼  Decrease octave", command=self._test_dec_oct, width=20
+        ).grid(row=row, column=0, columnspan=2, pady=2)
+        row += 1
 
-        ttk.Button(f, text="▲  Increase octave",
-                   command=self._test_inc_oct, width=20)\
-            .grid(row=row, column=0, columnspan=2, pady=2); row += 1
+        ttk.Button(
+            f, text="▲  Increase octave", command=self._test_inc_oct, width=20
+        ).grid(row=row, column=0, columnspan=2, pady=2)
+        row += 1
 
-        ttk.Separator(f, orient="horizontal")\
-            .grid(row=row, column=0, columnspan=2, sticky="ew", pady=8); row += 1
+        ttk.Separator(f, orient="horizontal").grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=8
+        )
+        row += 1
 
-        tk.Label(f, text="Note scan", font=("Arial", 9, "bold"))\
-            .grid(row=row, column=0, columnspan=2, pady=(0, 2)); row += 1
+        tk.Label(f, text="Note scan", font=("Arial", 9, "bold")).grid(
+            row=row, column=0, columnspan=2, pady=(0, 2)
+        )
+        row += 1
 
-        # press duration spinbox
-        tk.Label(f, text="Hold (s)", width=10, anchor="e")\
-            .grid(row=row, column=0, padx=4, pady=2, sticky="e")
+        tk.Label(f, text="Hold (s)", width=10, anchor="e").grid(
+            row=row, column=0, padx=4, pady=2, sticky="e"
+        )
         self._note_dur_var = tk.DoubleVar(value=0.5)
-        ttk.Spinbox(f, from_=0.1, to=5.0, increment=0.1,
-                    textvariable=self._note_dur_var,
-                    format="%.1f", width=7)\
-            .grid(row=row, column=1, padx=4, pady=2); row += 1
+        ttk.Spinbox(
+            f,
+            from_=0.1,
+            to=5.0,
+            increment=0.1,
+            textvariable=self._note_dur_var,
+            format="%.1f",
+            width=7,
+        ).grid(row=row, column=1, padx=4, pady=2)
+        row += 1
 
-        # gap duration spinbox
-        tk.Label(f, text="Gap (s)", width=10, anchor="e")\
-            .grid(row=row, column=0, padx=4, pady=2, sticky="e")
+        tk.Label(f, text="Gap (s)", width=10, anchor="e").grid(
+            row=row, column=0, padx=4, pady=2, sticky="e"
+        )
         self._note_gap_var = tk.DoubleVar(value=0.3)
-        ttk.Spinbox(f, from_=0.05, to=5.0, increment=0.05,
-                    textvariable=self._note_gap_var,
-                    format="%.2f", width=7)\
-            .grid(row=row, column=1, padx=4, pady=2); row += 1
+        ttk.Spinbox(
+            f,
+            from_=0.05,
+            to=5.0,
+            increment=0.05,
+            textvariable=self._note_gap_var,
+            format="%.2f",
+            width=7,
+        ).grid(row=row, column=1, padx=4, pady=2)
+        row += 1
 
-        ttk.Button(f, text="▶  Scan all 12 notes",
-                   command=self._test_note_scan, width=20)\
-            .grid(row=row, column=0, columnspan=2, pady=4); row += 1
+        ttk.Button(
+            f, text="▶  Scan all 12 notes", command=self._test_note_scan, width=20
+        ).grid(row=row, column=0, columnspan=2, pady=4)
+        row += 1
 
         self._test_status_var = tk.StringVar(value="")
-        tk.Label(f, textvariable=self._test_status_var,
-                 fg="#888", font=("Arial", 8), wraplength=200)\
-            .grid(row=row, column=0, columnspan=2, pady=2)
+        tk.Label(
+            f,
+            textvariable=self._test_status_var,
+            fg="#888",
+            font=("Arial", 8),
+            wraplength=200,
+        ).grid(row=row, column=0, columnspan=2, pady=2)
 
     def _current_cfg(self) -> dict:
         """Return a cfg dict from the current canvas state (pre-confirm)."""
         s = self.scale
         return dict(
-            circle_cx = int(self.cx    / s),
-            circle_cy = int(self.cy    / s),
-            circle_r  = int(self.r     / s),
-            dec_oct   = (int(self.dec_x / s), int(self.dec_y / s)),
-            inc_oct   = (int(self.inc_x / s), int(self.inc_y / s)),
-            rect      = (int(self.rx1 / s), int(self.ry1 / s),
-                         int(self.rx2 / s), int(self.ry2 / s)),
+            circle_cx=int(self.cx / s),
+            circle_cy=int(self.cy / s),
+            circle_r=int(self.r / s),
+            dec_oct=(int(self.dec_x / s), int(self.dec_y / s)),
+            inc_oct=(int(self.inc_x / s), int(self.inc_y / s)),
+            rect=(
+                int(self.rx1 / s),
+                int(self.ry1 / s),
+                int(self.rx2 / s),
+                int(self.ry2 / s),
+            ),
         )
 
     def _test_dec_oct(self):
@@ -504,10 +526,10 @@ class CalibrationTool:
         gap = self._note_gap_var.get()
         total = 12 * (dur + gap)
         self._test_status_var.set(f"Scanning 12 notes (~{total:.1f}s)…")
-        self.root.after(int(total * 1000) + 500,
-                        lambda: self._test_status_var.set("Scan complete."))
-        test_notes_scan(self.hwnd, self._current_cfg(),
-                        press_duration=dur, gap=gap)
+        self.root.after(
+            int(total * 1000) + 500, lambda: self._test_status_var.set("Scan complete.")
+        )
+        test_notes_scan(self.hwnd, self._current_cfg(), press_duration=dur, gap=gap)
 
     def _octave_btn_label(self, oct_val: int) -> str:
         path = os.path.join(STATIC_DIR, f"{oct_val}.png")
@@ -540,9 +562,11 @@ class CalibrationTool:
         """
         try:
             fresh = capture_window(self.hwnd)
-            rect  = (
-                int(self.rx1 / self.scale), int(self.ry1 / self.scale),
-                int(self.rx2 / self.scale), int(self.ry2 / self.scale),
+            rect = (
+                int(self.rx1 / self.scale),
+                int(self.ry1 / self.scale),
+                int(self.rx2 / self.scale),
+                int(self.ry2 / self.scale),
             )
             result = detect_octave(fresh, rect)
             if result is None:
@@ -554,15 +578,13 @@ class CalibrationTool:
                     marker = " ◀" if v == octave else ""
                     lines.append(f"  {v}: {s:.3f}{marker}")
                 self._detect_result_var.set(f"Octave {octave}")
-                # print detail to console too
+
                 print("\nOctave detection:")
                 for ln in lines:
                     print(" ", ln)
         except Exception as exc:
             self._detect_result_var.set(f"Error: {exc}")
             messagebox.showerror("Detection failed", str(exc))
-
-    # ── spin sync ─────────────────────────────────────────────────────────────
 
     def _on_spin(self):
         def _get(name):
@@ -843,6 +865,123 @@ def draw_overlay(bgr, cfg):
     return out
 
 
+def set_octave(hwnd: int, cfg: dict, target_oct: int):
+    """Detect current octave and press inc/dec until it matches target_oct."""
+    try:
+        fresh = capture_window(hwnd)
+        result = detect_octave(fresh, cfg["rect"])
+        if result is None:
+            print("[set_octave] No reference images found. Cannot switch octave.")
+            return
+        curr_oct, _, _ = result
+        if curr_oct == target_oct:
+            return
+
+        diff = target_oct - curr_oct
+        print(f"[set_octave] Switching: {curr_oct} -> {target_oct}")
+        btn_coords = cfg["inc_oct"] if diff > 0 else cfg["dec_oct"]
+        for _ in range(abs(diff)):
+            touch_point(hwnd, btn_coords[0], btn_coords[1], duration=0.1)
+            time.sleep(0.3)
+    except Exception as e:
+        print(f"[set_octave] Error: {e}")
+
+
+class NoteTesterGUI:
+    def __init__(self, hwnd, cfg):
+        self.hwnd = hwnd
+        self.cfg = cfg
+        self.root = tk.Tk()
+        self.root.title("Note Tester Selection")
+        self.root.geometry("320x450")
+
+        tk.Label(
+            self.root, text="Select Notes to Test", font=("Arial", 12, "bold")
+        ).pack(pady=10)
+
+        self.vars = {}
+        frame = tk.Frame(self.root)
+        frame.pack(pady=5)
+
+        for i, label in enumerate(COF_LABELS):
+            v = tk.BooleanVar(value=True)
+            self.vars[label] = v
+            cb = tk.Checkbutton(frame, text=label, variable=v, width=6, anchor="w")
+            cb.grid(row=i // 3, column=i % 3, padx=5, pady=2)
+
+        self.go_btn = ttk.Button(self.root, text="GO", command=self._on_go)
+        self.go_btn.pack(pady=20)
+
+        tk.Label(
+            self.root, text="SPACE: next note  |  Q: stop testing", fg="blue"
+        ).pack()
+        self.root.mainloop()
+
+    def _on_go(self):
+        selected = [lbl for lbl, v in self.vars.items() if v.get()]
+        if not selected:
+            messagebox.showwarning(
+                "Selection Error", "Please select at least one note."
+            )
+            return
+
+        self.go_btn.config(state="disabled")
+        threading.Thread(target=self._test_loop, args=(selected,), daemon=True).start()
+
+    def _test_loop(self, notes):
+        print(
+            "\n[Note Tester] Loop started. Focus on scrcpy and press SPACE to cycle, Q to quit."
+        )
+        pts = cof_dots(
+            self.cfg["circle_cx"], self.cfg["circle_cy"], self.cfg["circle_r"]
+        )
+        note_map = {lbl: pts[i] for i, lbl in enumerate(COF_LABELS)}
+
+        while True:
+            target_oct = random.choice(OCTAVE_RANGE)
+            target_note = random.choice(notes)
+            nx, ny = note_map[target_note]
+
+            print(f" >> Testing: {target_note} (Octave {target_oct})")
+            set_octave(self.hwnd, self.cfg, target_oct)
+
+            quit_loop = False
+            while True:
+                if win32api.GetAsyncKeyState(ord("Q")) & 0x8000:
+                    quit_loop = True
+                    break
+
+                if win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
+                    while win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
+                        time.sleep(0.01)
+                    break
+
+                # Pulse: 0.5s ON
+                touch_point(self.hwnd, int(nx), int(ny), duration=0.5)
+
+                # Pulse Gap: 0.5s OFF (check space during gap)
+                interrupted = False
+                for _ in range(10):
+                    time.sleep(0.05)
+                    if win32api.GetAsyncKeyState(ord("Q")) & 0x8000:
+                        quit_loop = True
+                        interrupted = True
+                        break
+                    if win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
+                        interrupted = True
+                        break
+                if interrupted:
+                    if not quit_loop:
+                        while win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
+                            time.sleep(0.01)
+                    break
+
+            if quit_loop:
+                print("[Note Tester] Stopped.")
+                self.root.after(0, lambda: self.go_btn.config(state="normal"))
+                break
+
+
 SAVED_CFG = dict(
     circle_cx=DEF_CIRCLE_CX,
     circle_cy=DEF_CIRCLE_CY,
@@ -893,6 +1032,8 @@ def main():
     print(f"\ndecrease_octave  →  {cfg['dec_oct']}")
     print(f"increase_octave  →  {cfg['inc_oct']}")
     print(f"rectangle        →  {cfg['rect']}")
+
+    NoteTesterGUI(hwnd, cfg)
 
 
 if __name__ == "__main__":
