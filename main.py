@@ -301,8 +301,8 @@ class CalibrationTool:
         self.nb = nb
 
         self._tab_circle(nb)
-        self._tab_point(nb, "decrease_octave", "dec")
-        self._tab_point(nb, "increase_octave", "inc")
+        self._tab_point(nb, "Decrease Octave", "dec")
+        self._tab_point(nb, "Increase Octave", "inc")
         self._tab_rect(nb)
         self._tab_tests(nb)
 
@@ -357,7 +357,7 @@ class CalibrationTool:
 
     def _tab_point(self, nb, title, prefix):
         f = ttk.Frame(nb)
-        nb.add(f, text=title.replace("_", " "))
+        nb.add(f, text=title)
         self._spin_row(f, "X", prefix + "_x", 0, self.cw, 0)
         self._spin_row(f, "Y", prefix + "_y", 0, self.ch, 1)
         tk.Label(f, text="Left-drag: move point", fg="#666", font=("Arial", 8)).grid(
@@ -366,7 +366,7 @@ class CalibrationTool:
 
     def _tab_rect(self, nb):
         f = ttk.Frame(nb)
-        nb.add(f, text="Rectangle")
+        nb.add(f, text="Octave Box")
         self._spin_row(f, "X1", "rx1", 0, self.cw, 0)
         self._spin_row(f, "Y1", "ry1", 0, self.ch, 1)
         self._spin_row(f, "X2", "rx2", 0, self.cw, 2)
