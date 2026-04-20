@@ -115,6 +115,53 @@ def save_octave_crop(bgr: np.ndarray, rect: tuple, octave: int) -> str:
     cv2.imwrite(path, crop)
     return path
 
+def detect_octave(bgr: np.ndarray, rect: tuple):
+    """
+    Crop `rect` from `bgr`, then compare against every saved static/<n>.png
+    using normalised cross-correlation (TM_CCOEFF_NORMED).
+
+    Returns (best_octave, best_score, {octave: score, ...})
+    or None if no reference images exist.
+
+    Both the live crop and each reference are resized to the same shape before
+    comparison so a slightly-off rectangle never causes a size mismatch.
+    """
+    live = crop_rect(bgr, rect)
+    if live.size == 0:
+        raise ValueError("Live crop is empty – check rectangle coordinates.")
+
+    # Convert to grayscale for a more robust luminance-based comparison
+    live_gray = cv2.cvtColor(live, cv2.COLOR_BGR2GRAY)
+
+    scores = {}
+    for oct_val in OCTAVE_RANGE:
+        path = os.path.join(STATIC_DIR, f"{oct_val}.png")
+        if not os.path.exists(path):
+            continue
+        ref = cv2.imread(path)
+        if ref is None:
+            continue
+        ref_gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+
+        # Resize reference to match the live crop dimensions (handles any
+        # slight rect drift between capture time and detection time)
+        if ref_gray.shape != live_gray.shape:
+            ref_gray = cv2.resize(ref_gray, (live_gray.shape[1], live_gray.shape[0]),
+                                  interpolation=cv2.INTER_AREA)
+
+        result = cv2.matchTemplate(live_gray, ref_gray, cv2.TM_CCOEFF_NORMED)
+        scores[oct_val] = float(result[0, 0])
+
+    if not scores:
+        return None
+
+    best = max(scores, key=scores.__getitem__)
+    return best, scores[best], scores
+
+
+# ---------------------------------------------------------------------------
+# Calibration tool
+# ---------------------------------------------------------------------------
 
 class CalibrationTool:
     """
@@ -278,6 +325,23 @@ class CalibrationTool:
                 width=18,
             ).pack(pady=2, fill="x")
 
+        # second separator + detect button
+        ttk.Separator(f, orient="horizontal")\
+            .grid(row=8, column=0, columnspan=2, sticky="ew", pady=6)
+
+        tk.Label(f, text="Detect current octave:",
+                 font=("Arial", 9, "bold")).grid(row=9, column=0,
+                 columnspan=2, pady=2)
+
+        self._detect_result_var = tk.StringVar(value="")
+        tk.Label(f, textvariable=self._detect_result_var,
+                 font=("Arial", 10, "bold"), fg="#00cc44")\
+            .grid(row=10, column=0, columnspan=2, pady=2)
+
+        ttk.Button(f, text="🔍  Detect octave",
+                   command=self._detect_octave, width=18)\
+            .grid(row=11, column=0, columnspan=2, pady=4)
+
     def _octave_btn_label(self, oct_val: int) -> str:
         path = os.path.join(STATIC_DIR, f"{oct_val}.png")
         exists = "✔" if os.path.exists(path) else " "
@@ -301,6 +365,37 @@ class CalibrationTool:
             )
         except Exception as exc:
             messagebox.showerror("Capture failed", str(exc))
+
+    def _detect_octave(self):
+        """
+        Grab a fresh frame, crop the rect, compare against each static/<n>.png
+        using cv2.matchTemplate (TM_CCOEFF_NORMED), report the best match.
+        """
+        try:
+            fresh = capture_window(self.hwnd)
+            rect  = (
+                int(self.rx1 / self.scale), int(self.ry1 / self.scale),
+                int(self.rx2 / self.scale), int(self.ry2 / self.scale),
+            )
+            result = detect_octave(fresh, rect)
+            if result is None:
+                self._detect_result_var.set("No reference images found!")
+            else:
+                octave, score, all_scores = result
+                lines = [f"Octave: {octave}  (score {score:.3f})"]
+                for v, s in sorted(all_scores.items()):
+                    marker = " ◀" if v == octave else ""
+                    lines.append(f"  {v}: {s:.3f}{marker}")
+                self._detect_result_var.set(f"Octave {octave}")
+                # print detail to console too
+                print("\nOctave detection:")
+                for ln in lines:
+                    print(" ", ln)
+        except Exception as exc:
+            self._detect_result_var.set(f"Error: {exc}")
+            messagebox.showerror("Detection failed", str(exc))
+
+    # ── spin sync ─────────────────────────────────────────────────────────────
 
     def _on_spin(self):
         def _get(name):
