@@ -1035,11 +1035,6 @@ def main():
         print("SETUP_MODE=False  →  using SAVED_CFG, skipping calibration.")
         cfg = SAVED_CFG
 
-    annotated = draw_overlay(frame, cfg)
-    cv2.imshow("Overlay preview  –  press any key to close", annotated)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
-
     print("\nCircle of Fifths click points:")
     cx, cy, r = cfg["circle_cx"], cfg["circle_cy"], cfg["circle_r"]
     for i, (dx, dy) in enumerate(cof_dots(cx, cy, r)):
