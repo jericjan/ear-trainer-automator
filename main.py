@@ -160,6 +160,91 @@ def detect_octave(bgr: np.ndarray, rect: tuple):
 
 
 # ---------------------------------------------------------------------------
+# Touch / input helpers  (ADB via scrcpy coordinate space)
+# ---------------------------------------------------------------------------
+# We simulate touch by sending Win32 mouse events directly to the scrcpy SDL
+# window at the given pixel coordinates within the captured frame.
+# The window origin is (win_left, win_top) from GetWindowRect.
+
+import time
+import threading
+
+def _window_origin(hwnd: int):
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+    return l, t
+
+
+def touch_point(hwnd: int, x: int, y: int, duration: float = 0.05):
+    """
+    Simulate a tap (mouse down → sleep → mouse up) at image-pixel (x, y)
+    inside the scrcpy window.  duration=0 is an instant click.
+    """
+    wl, wt = _window_origin(hwnd)
+    sx, sy = wl + x, wt + y          # screen coordinates
+
+    # Move cursor to target
+    ctypes.windll.user32.SetCursorPos(sx, sy)
+    time.sleep(0.02)
+
+    # Mouse down
+    ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTDOWN
+    if duration > 0:
+        time.sleep(duration)
+    # Mouse up
+    ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
+    time.sleep(0.05)                  # brief settle
+
+
+def long_press(hwnd: int, x: int, y: int, duration: float = 0.5):
+    touch_point(hwnd, x, y, duration=duration)
+
+
+# ---------------------------------------------------------------------------
+# Test actions (run in background thread so Tkinter stays responsive)
+# ---------------------------------------------------------------------------
+
+def _run_in_thread(fn):
+    """Decorator: call fn in a daemon thread."""
+    def wrapper(*args, **kwargs):
+        t = threading.Thread(target=fn, args=args, kwargs=kwargs, daemon=True)
+        t.start()
+    return wrapper
+
+
+@_run_in_thread
+def test_decrease_octave(hwnd: int, cfg: dict, times: int = 1):
+    for _ in range(times):
+        x, y = cfg["dec_oct"]
+        touch_point(hwnd, x, y, duration=0.1)
+        time.sleep(0.15)
+    print(f"[test] decreased octave {times}×")
+
+
+@_run_in_thread
+def test_increase_octave(hwnd: int, cfg: dict, times: int = 1):
+    for _ in range(times):
+        x, y = cfg["inc_oct"]
+        touch_point(hwnd, x, y, duration=0.1)
+        time.sleep(0.15)
+    print(f"[test] increased octave {times}×")
+
+
+@_run_in_thread
+def test_notes_scan(hwnd: int, cfg: dict, press_duration: float = 0.5,
+                    gap: float = 0.3):
+    """Long-press each CoF dot in order (12 o'clock first) for press_duration."""
+    cx  = cfg["circle_cx"]; cy = cfg["circle_cy"]; r = cfg["circle_r"]
+    pts = cof_dots(cx, cy, r)
+    print("[test] starting note scan …")
+    for i, (dx, dy) in enumerate(pts):
+        label = COF_LABELS[i]
+        print(f"  long-press {label:>3}  @ ({int(dx)}, {int(dy)})")
+        long_press(hwnd, int(dx), int(dy), duration=press_duration)
+        time.sleep(gap)
+    print("[test] note scan complete")
+
+
+# ---------------------------------------------------------------------------
 # Calibration tool
 # ---------------------------------------------------------------------------
 
@@ -230,6 +315,7 @@ class CalibrationTool:
         self._tab_point(nb, "decrease_octave", "dec")
         self._tab_point(nb, "increase_octave", "inc")
         self._tab_rect(nb)
+        self._tab_tests(nb)
 
         nb.bind("<<NotebookTabChanged>>", lambda e: self._draw())
 
@@ -341,6 +427,87 @@ class CalibrationTool:
         ttk.Button(f, text="🔍  Detect octave",
                    command=self._detect_octave, width=18)\
             .grid(row=11, column=0, columnspan=2, pady=4)
+
+    def _tab_tests(self, nb):
+        f = ttk.Frame(nb); nb.add(f, text="Tests")
+
+        row = 0
+        tk.Label(f, text="Octave controls", font=("Arial", 9, "bold"))\
+            .grid(row=row, column=0, columnspan=2, pady=(8, 2)); row += 1
+
+        ttk.Button(f, text="▼  Decrease octave",
+                   command=self._test_dec_oct, width=20)\
+            .grid(row=row, column=0, columnspan=2, pady=2); row += 1
+
+        ttk.Button(f, text="▲  Increase octave",
+                   command=self._test_inc_oct, width=20)\
+            .grid(row=row, column=0, columnspan=2, pady=2); row += 1
+
+        ttk.Separator(f, orient="horizontal")\
+            .grid(row=row, column=0, columnspan=2, sticky="ew", pady=8); row += 1
+
+        tk.Label(f, text="Note scan", font=("Arial", 9, "bold"))\
+            .grid(row=row, column=0, columnspan=2, pady=(0, 2)); row += 1
+
+        # press duration spinbox
+        tk.Label(f, text="Hold (s)", width=10, anchor="e")\
+            .grid(row=row, column=0, padx=4, pady=2, sticky="e")
+        self._note_dur_var = tk.DoubleVar(value=0.5)
+        ttk.Spinbox(f, from_=0.1, to=5.0, increment=0.1,
+                    textvariable=self._note_dur_var,
+                    format="%.1f", width=7)\
+            .grid(row=row, column=1, padx=4, pady=2); row += 1
+
+        # gap duration spinbox
+        tk.Label(f, text="Gap (s)", width=10, anchor="e")\
+            .grid(row=row, column=0, padx=4, pady=2, sticky="e")
+        self._note_gap_var = tk.DoubleVar(value=0.3)
+        ttk.Spinbox(f, from_=0.05, to=5.0, increment=0.05,
+                    textvariable=self._note_gap_var,
+                    format="%.2f", width=7)\
+            .grid(row=row, column=1, padx=4, pady=2); row += 1
+
+        ttk.Button(f, text="▶  Scan all 12 notes",
+                   command=self._test_note_scan, width=20)\
+            .grid(row=row, column=0, columnspan=2, pady=4); row += 1
+
+        self._test_status_var = tk.StringVar(value="")
+        tk.Label(f, textvariable=self._test_status_var,
+                 fg="#888", font=("Arial", 8), wraplength=200)\
+            .grid(row=row, column=0, columnspan=2, pady=2)
+
+    def _current_cfg(self) -> dict:
+        """Return a cfg dict from the current canvas state (pre-confirm)."""
+        s = self.scale
+        return dict(
+            circle_cx = int(self.cx    / s),
+            circle_cy = int(self.cy    / s),
+            circle_r  = int(self.r     / s),
+            dec_oct   = (int(self.dec_x / s), int(self.dec_y / s)),
+            inc_oct   = (int(self.inc_x / s), int(self.inc_y / s)),
+            rect      = (int(self.rx1 / s), int(self.ry1 / s),
+                         int(self.rx2 / s), int(self.ry2 / s)),
+        )
+
+    def _test_dec_oct(self):
+        self._test_status_var.set("Sending decrease octave tap…")
+        self.root.after(100, lambda: self._test_status_var.set(""))
+        test_decrease_octave(self.hwnd, self._current_cfg())
+
+    def _test_inc_oct(self):
+        self._test_status_var.set("Sending increase octave tap…")
+        self.root.after(100, lambda: self._test_status_var.set(""))
+        test_increase_octave(self.hwnd, self._current_cfg())
+
+    def _test_note_scan(self):
+        dur = self._note_dur_var.get()
+        gap = self._note_gap_var.get()
+        total = 12 * (dur + gap)
+        self._test_status_var.set(f"Scanning 12 notes (~{total:.1f}s)…")
+        self.root.after(int(total * 1000) + 500,
+                        lambda: self._test_status_var.set("Scan complete."))
+        test_notes_scan(self.hwnd, self._current_cfg(),
+                        press_duration=dur, gap=gap)
 
     def _octave_btn_label(self, oct_val: int) -> str:
         path = os.path.join(STATIC_DIR, f"{oct_val}.png")
