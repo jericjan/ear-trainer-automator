@@ -331,7 +331,6 @@ class CalibrationTool:
         root.mainloop()
 
     def _spin_row(self, parent, label, varname, lo, hi, row):
-        """Integer spinbox row; variable stored as self.<varname>_var."""
         tk.Label(parent, text=label, width=10, anchor="e").grid(
             row=row, column=0, padx=4, pady=2, sticky="e"
         )
@@ -654,13 +653,12 @@ class CalibrationTool:
                 width=1,
                 tags="overlay",
             )
-            lbl = COF_LABELS[i]
             lx = cx + (r + dr + 10) * math.cos(math.radians(i * 30 - 90))
             ly = cy + (r + dr + 10) * math.sin(math.radians(i * 30 - 90))
             c.create_text(
                 lx,
                 ly,
-                text=lbl,
+                text=COF_LABELS[i],
                 fill="#ffff00",
                 font=("Arial", 8, "bold"),
                 tags="overlay",
@@ -913,7 +911,7 @@ class NoteTesterGUI:
         self.go_btn.pack(pady=20)
 
         tk.Label(
-            self.root, text="SPACE: next note  |  Q: stop testing", fg="blue"
+            self.root, text="Z: Correct  |  X: Incorrect  |  Q: Quit", fg="blue"
         ).pack()
         self.root.mainloop()
 
@@ -929,13 +927,29 @@ class NoteTesterGUI:
         threading.Thread(target=self._test_loop, args=(selected,), daemon=True).start()
 
     def _test_loop(self, notes):
-        print(
-            "\n[Note Tester] Loop started. Focus on scrcpy and press SPACE to cycle, Q to quit."
-        )
+        print("\n[Note Tester] Started. Focus on scrcpy. Z=Correct, X=Wrong, Q=Quit.")
         pts = cof_dots(
             self.cfg["circle_cx"], self.cfg["circle_cy"], self.cfg["circle_r"]
         )
         note_map = {lbl: pts[i] for i, lbl in enumerate(COF_LABELS)}
+
+        correct_count = 0
+        total_count = 0
+
+        def poll_input():
+            """DRY helper to check for Z, X, or Q and update counts."""
+            nonlocal correct_count, total_count
+            for key_char in ("Z", "X", "Q"):
+                if win32api.GetAsyncKeyState(ord(key_char)) & 0x8000:
+                    while win32api.GetAsyncKeyState(ord(key_char)) & 0x8000:
+                        time.sleep(0.01)  # Wait for release
+                    if key_char == "Z":
+                        correct_count += 1
+                        total_count += 1
+                    elif key_char == "X":
+                        total_count += 1
+                    return key_char
+            return None
 
         while True:
             target_oct = random.choice(OCTAVE_RANGE)
@@ -947,37 +961,38 @@ class NoteTesterGUI:
 
             quit_loop = False
             while True:
-                if win32api.GetAsyncKeyState(ord("Q")) & 0x8000:
+                key = poll_input()
+                if key == "Q":
                     quit_loop = True
                     break
-
-                if win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
-                    while win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
-                        time.sleep(0.01)
+                if key in ("Z", "X"):
                     break
 
                 # Pulse: 0.5s ON
                 touch_point(self.hwnd, int(nx), int(ny), duration=0.5)
 
-                # Pulse Gap: 0.5s OFF (check space during gap)
-                interrupted = False
+                # Pulse Gap: 0.5s OFF (poll for input during the gap)
+                advance_note = False
                 for _ in range(10):
                     time.sleep(0.05)
-                    if win32api.GetAsyncKeyState(ord("Q")) & 0x8000:
+                    key = poll_input()
+                    if key == "Q":
                         quit_loop = True
-                        interrupted = True
+                        advance_note = True
                         break
-                    if win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
-                        interrupted = True
+                    if key in ("Z", "X"):
+                        advance_note = True
                         break
-                if interrupted:
-                    if not quit_loop:
-                        while win32api.GetAsyncKeyState(win32con.VK_SPACE) & 0x8000:
-                            time.sleep(0.01)
+
+                if advance_note:
                     break
 
             if quit_loop:
-                print("[Note Tester] Stopped.")
+                score_summary = f"Final Score: {correct_count} / {total_count}"
+                print(f"[Note Tester] Stopped. {score_summary}")
+                self.root.after(
+                    0, lambda: messagebox.showinfo("Test Results", score_summary)
+                )
                 self.root.after(0, lambda: self.go_btn.config(state="normal"))
                 break
 
