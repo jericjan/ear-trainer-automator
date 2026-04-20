@@ -1,9 +1,10 @@
 import ctypes
 import math
+import os
 import sys
 import tkinter as tk
 from ctypes import windll
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import cv2
 import numpy as np
@@ -12,11 +13,12 @@ import win32gui
 import win32ui
 from PIL import Image, ImageTk
 
+SETUP_MODE = True
+
 CANVAS_MAX_W = 960
 CANVAS_MAX_H = 720
-DOT_R = 6  # radius of each CoF dot on canvas
+DOT_R = 6
 
-# Circle of Fifths labels
 COF_LABELS = ["1", "5", "2", "6", "3", "7", "4#", "2b", "6b", "3b", "7b", "4"]
 
 DEF_CIRCLE_CX = 220
@@ -30,6 +32,9 @@ DEF_RECT_X1 = 204
 DEF_RECT_Y1 = 881
 DEF_RECT_X2 = 238
 DEF_RECT_Y2 = 916
+
+STATIC_DIR = "static"
+OCTAVE_RANGE = (3, 4, 5)
 
 
 def _enum_cb(results, hwnd, _):
@@ -86,7 +91,6 @@ def capture_window(hwnd: int) -> np.ndarray:
 
 
 def cof_dots(cx, cy, r):
-    """12 (x,y) positions, clock-wise from 12 o'clock."""
     pts = []
     for i in range(12):
         a = math.radians(i * 30 - 90)
@@ -94,14 +98,34 @@ def cof_dots(cx, cy, r):
     return pts
 
 
+def crop_rect(bgr: np.ndarray, rect: tuple) -> np.ndarray:
+    x1, y1, x2, y2 = rect
+    x1, x2 = sorted([x1, x2])
+    y1, y2 = sorted([y1, y2])
+    return bgr[y1:y2, x1:x2]
+
+
+def save_octave_crop(bgr: np.ndarray, rect: tuple, octave: int) -> str:
+    """Crop the rect region and save to static/<octave>.png. Returns path."""
+    os.makedirs(STATIC_DIR, exist_ok=True)
+    crop = crop_rect(bgr, rect)
+    if crop.size == 0:
+        raise ValueError("Crop region is empty – check rectangle coordinates.")
+    path = os.path.join(STATIC_DIR, f"{octave}.png")
+    cv2.imwrite(path, crop)
+    return path
+
+
 class CalibrationTool:
     """
     Multi-tab Tkinter calibration window.
-    After mainloop exits, read .result  →  dict with all settings.
+    Pass `hwnd` so the Rectangle tab can re-capture a live frame for snapshots.
+    After mainloop exits, read .result → dict, or None if closed without confirm.
     """
 
-    def __init__(self, bgr: np.ndarray):
+    def __init__(self, bgr: np.ndarray, hwnd: int):
         self.orig = bgr
+        self.hwnd = hwnd
         oh, ow = bgr.shape[:2]
 
         scale = min(CANVAS_MAX_W / ow, CANVAS_MAX_H / oh, 1.0)
@@ -228,10 +252,55 @@ class CalibrationTool:
         self._spin_row(f, "Y2", "ry2", 0, self.ch, 3)
         tk.Label(
             f,
-            text="Left-drag: move corner 1\nRight-drag: move corner 2",
+            text="Left-drag: corner 1  |  Right-drag: corner 2",
             fg="#666",
             font=("Arial", 8),
-        ).grid(row=4, column=0, columnspan=2, pady=6)
+        ).grid(row=4, column=0, columnspan=2, pady=4)
+
+        ttk.Separator(f, orient="horizontal").grid(
+            row=5, column=0, columnspan=2, sticky="ew", pady=6
+        )
+
+        tk.Label(f, text="Capture octave reference:", font=("Arial", 9, "bold")).grid(
+            row=6, column=0, columnspan=2, pady=2
+        )
+
+        btn_frame = tk.Frame(f)
+        btn_frame.grid(row=7, column=0, columnspan=2, pady=4)
+        self._oct_status_vars = {}
+        for oct_val in OCTAVE_RANGE:
+            var = tk.StringVar(value=self._octave_btn_label(oct_val))
+            self._oct_status_vars[oct_val] = var
+            ttk.Button(
+                btn_frame,
+                textvariable=var,
+                command=lambda v=oct_val: self._capture_octave(v),
+                width=18,
+            ).pack(pady=2, fill="x")
+
+    def _octave_btn_label(self, oct_val: int) -> str:
+        path = os.path.join(STATIC_DIR, f"{oct_val}.png")
+        exists = "✔" if os.path.exists(path) else " "
+        return f"[{exists}] Capture octave {oct_val}"
+
+    def _capture_octave(self, oct_val: int):
+        """Re-grab a fresh frame, crop the rect region, save to static/<n>.png."""
+        try:
+            fresh = capture_window(self.hwnd)
+            rect = (
+                int(self.rx1 / self.scale),
+                int(self.ry1 / self.scale),
+                int(self.rx2 / self.scale),
+                int(self.ry2 / self.scale),
+            )
+            path = save_octave_crop(fresh, rect, oct_val)
+            self._oct_status_vars[oct_val].set(self._octave_btn_label(oct_val))
+            messagebox.showinfo(
+                "Octave captured",
+                f"Octave {oct_val} saved to:\n{os.path.abspath(path)}",
+            )
+        except Exception as exc:
+            messagebox.showerror("Capture failed", str(exc))
 
     def _on_spin(self):
         def _get(name):
@@ -254,7 +323,6 @@ class CalibrationTool:
         self._draw()
 
     def _sync_vars(self):
-        """Push current state into spinbox variables (suppress re-entry)."""
         pairs = [
             ("cx", self.cx),
             ("cy", self.cy),
@@ -277,7 +345,6 @@ class CalibrationTool:
     def _draw(self):
         c = self.canvas
         c.delete("overlay")
-
         tab = self.nb.index(self.nb.select())
 
         cx, cy, r = self.cx, self.cy, self.r
@@ -401,21 +468,20 @@ class CalibrationTool:
     def _lmb_drag(self, e):
         dx, dy = e.x - self._mx0, e.y - self._my0
         tab = self._active_tab()
-        cx, clx = lambda v: self._clamp(v, 0, self.cw), lambda v: self._clamp(
-            v, 0, self.ch
-        )
+        cx = lambda v: self._clamp(v, 0, self.cw)  # noqa: E731
+        cy = lambda v: self._clamp(v, 0, self.ch)  # noqa: E731
         if tab == 0:
             self.cx = cx(self._ox + dx)
-            self.cy = clx(self._oy + dy)
+            self.cy = cy(self._oy + dy)
         elif tab == 1:
             self.dec_x = cx(self._ox + dx)
-            self.dec_y = clx(self._oy + dy)
+            self.dec_y = cy(self._oy + dy)
         elif tab == 2:
             self.inc_x = cx(self._ox + dx)
-            self.inc_y = clx(self._oy + dy)
+            self.inc_y = cy(self._oy + dy)
         elif tab == 3:
             self.rx1 = cx(self._ox + dx)
-            self.ry1 = clx(self._oy + dy)
+            self.ry1 = cy(self._oy + dy)
         self._sync_vars()
         self._draw()
 
@@ -515,6 +581,16 @@ def draw_overlay(bgr, cfg):
     return out
 
 
+SAVED_CFG = dict(
+    circle_cx=DEF_CIRCLE_CX,
+    circle_cy=DEF_CIRCLE_CY,
+    circle_r=DEF_CIRCLE_R,
+    dec_oct=DEF_DEC_OCT,
+    inc_oct=DEF_INC_OCT,
+    rect=(DEF_RECT_X1, DEF_RECT_Y1, DEF_RECT_X2, DEF_RECT_Y2),
+)
+
+
 def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -525,31 +601,33 @@ def main():
     frame = capture_window(hwnd)
     print(f"Captured: {frame.shape[1]}x{frame.shape[0]} px")
 
-    print("Opening calibration tool…")
-    tool = CalibrationTool(frame)
-
-    if tool.result is None:
-        print("Cancelled.")
-        return
-
-    cfg = tool.result
-    print("\nFinal configuration:")
-    for k, v in cfg.items():
-        print(f"  {k}: {v}")
+    if SETUP_MODE:
+        print("SETUP_MODE=True  →  opening calibration tool…")
+        tool = CalibrationTool(frame, hwnd)
+        if tool.result is None:
+            print("Cancelled.")
+            return
+        cfg = tool.result
+        print("\nConfirmed configuration:")
+        for k, v in cfg.items():
+            print(f"  {k}: {v}")
+        print(
+            "\nTip: copy the values above into SAVED_CFG and set SETUP_MODE = False"
+            " to skip this dialog next time."
+        )
+    else:
+        print("SETUP_MODE=False  →  using SAVED_CFG, skipping calibration.")
+        cfg = SAVED_CFG
 
     annotated = draw_overlay(frame, cfg)
     cv2.imshow("Overlay preview  –  press any key to close", annotated)
     cv2.waitKey(0)
     cv2.destroyAllWindows()
 
-    cv2.imwrite("scrcpy_screenshot.png", annotated)
-    print("\nSaved -> scrcpy_screenshot.png")
-
     print("\nCircle of Fifths click points:")
     cx, cy, r = cfg["circle_cx"], cfg["circle_cy"], cfg["circle_r"]
     for i, (dx, dy) in enumerate(cof_dots(cx, cy, r)):
         print(f"  {COF_LABELS[i]:>3}  →  ({int(dx)}, {int(dy)})")
-
     print(f"\ndecrease_octave  →  {cfg['dec_oct']}")
     print(f"increase_octave  →  {cfg['inc_oct']}")
     print(f"rectangle        →  {cfg['rect']}")
