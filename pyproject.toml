@@ -7,5 +7,6 @@ requires-python = ">=3.9"
 dependencies = [
     "numpy>=2.0.2",
     "opencv-python>=4.13.0.92",
+    "pillow>=11.3.0",
     "pywin32>=311",
 ]
